@@ -13,6 +13,41 @@ SNAP ego-Twitter data pipeline, offline network visualization, and reproducible
 report/package tooling. Both interfaces implement all 13 required use cases
 below, plus an optional offline network visualization.
 
+## Quick start (for graders)
+
+**Prerequisites:** Python 3.13, Docker Desktop (running), `make`, and internet
+access for the one-time dataset download (about 22 MB from snap.stanford.edu).
+
+Run these from the project folder (`source_code/` in the submitted zip):
+
+```sh
+python3.13 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+make up      # start Neo4j 5.26 in Docker; creates .env from .env.example
+make data    # download the SNAP ego-Twitter archive and preprocess it
+make load    # load 3,273 nodes and 62,290 relationships into Neo4j
+make web     # web app at http://127.0.0.1:5000  (Ctrl+C to stop)
+make run     # console app (alternative to the web app)
+```
+
+| What | Value |
+|---|---|
+| Log in as any loaded user | username `mark.w_0208`, password `cypher123` (all loaded users share this demo password) |
+| Other demo usernames | `taylor.r_0093`, `cheryl.w_0000`; `make demo-info` prints them |
+| Or create your own account | Register at `/register`, or choose `2` on the console start menu |
+| Neo4j Browser | http://localhost:7474, user `neo4j`, password `cyphercircle-dev` |
+| Run the tests | `make test` (unit) and `make test-integration` (needs the loaded Neo4j) |
+
+**If something goes wrong:**
+- `make up` fails: start Docker Desktop first. If a container named `cyphercircle-neo4j` already exists from an earlier copy, remove it with `docker rm -f cyphercircle-neo4j`.
+- Login says Neo4j is unavailable: wait about 20 seconds after `make up`, since Neo4j takes a moment to start.
+- `make load` refuses to run: the database already has data. `make reset` clears it and reloads.
+- Port 5000 is busy (on macOS, AirPlay Receiver uses it): run `WEB_PORT=5050 make web` and open http://127.0.0.1:5050.
+
+The full report is in `docs/report/report.pdf`; the design document is in
+`docs/PROJECT_DESIGN.pdf`.
+
 ## Use cases
 
 | UC | Use case | Console menu | Web page |
@@ -95,9 +130,10 @@ make demo-info
 is available, builds local diagrams, writes `docs/report/report.pdf`, extracts its
 text, and renders every page for verification. It requires the project
 environment plus ReportLab, Pillow, and Poppler (`pdfinfo`, `pdftotext`, and
-`pdftoppm`). If Neo4j or screenshots are unavailable, the report records that
-fact instead of inventing evidence. Screenshots belong in
-`docs/report/screenshots/` and remain a team-supplied submission asset.
+`pdftoppm`). If Neo4j is unavailable, the report states that instead of
+inventing counts. The report text is in `docs/report/report.template.md`, and
+its screenshots, captured from the running application, are in
+`docs/report/screenshots/`.
 
 `make zip` verifies the PDF and creates the reproducible `project.zip` archive
 required for submission: `report.pdf` at the top level and a `source_code/`
