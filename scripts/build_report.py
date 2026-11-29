@@ -17,7 +17,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.pdfgen.canvas import Canvas
-from reportlab.platypus import BaseDocTemplate, Frame, HRFlowable, Image as PdfImage, ListFlowable, ListItem, PageBreak, PageTemplate, Paragraph, Preformatted, Spacer, Table, TableStyle
+from reportlab.platypus import BaseDocTemplate, Frame, HRFlowable, Image as PdfImage, ListFlowable, KeepTogether, ListItem, PageBreak, PageTemplate, Paragraph, Preformatted, Spacer, Table, TableStyle
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -185,6 +185,16 @@ def query_block(name: str, query: str) -> str:
     return f"### {mark}{name}{mark}\n\n{fence}cypher\n{query}\n{fence}"
 
 
+def query_code(name: str) -> str:
+    """Return one named query from cyphercircle/queries.py as a Cypher code block."""
+    from cyphercircle import queries
+    query = getattr(queries, name, None)
+    if not isinstance(query, str):
+        raise RuntimeError(f"report references an unknown query: {name}")
+    fence = tick() * 3
+    return f"{fence}cypher\n// {name}\n{query}\n{fence}"
+
+
 def query_text(names_by_uc: dict[str, list[str]]) -> str:
     from cyphercircle import queries
     blocks = []
@@ -227,6 +237,7 @@ def render(data: dict[str, Any], tests: str, counts: dict[str, int] | None, live
     rendered = TEMPLATE.read_text(encoding="utf-8")
     for old, new in replacements.items():
         rendered = rendered.replace(old, new)
+    rendered = re.sub(r"\{\{QUERY:([A-Z_]+)\}\}", lambda match: query_code(match.group(1)), rendered)
     unresolved = sorted(set(re.findall(r"\{\{[^}]+\}\}", rendered)))
     if unresolved:
         raise RuntimeError("unresolved report placeholders: " + ", ".join(unresolved))
@@ -253,6 +264,24 @@ def diagram_box(draw: ImageDraw.ImageDraw, coords: tuple[int, int, int, int], ti
     draw.multiline_text((x1 + 18, y1 + 62), "\n".join(textwrap.wrap(body, width=width)), font=image_font(20), fill="#243b53", spacing=4)
 
 
+def property_box(draw: ImageDraw.ImageDraw, coords: tuple[int, int, int, int], title: str, lines: list[str], fill: str) -> None:
+    """Draw a node box with a bold label header and one property per line."""
+    draw.rounded_rectangle(coords, radius=18, fill=fill, outline="#183b56", width=3)
+    x1, y1, x2, _ = coords
+    draw.text((x1 + 22, y1 + 16), title, font=image_font(30, True), fill="#102a43")
+    draw.line([(x1 + 3, y1 + 64), (x2 - 3, y1 + 64)], fill="#183b56", width=2)
+    for index, line in enumerate(lines):
+        draw.text((x1 + 22, y1 + 80 + index * 31), line, font=image_font(21), fill="#243b53")
+
+
+def label(draw: ImageDraw.ImageDraw, position: tuple[int, int], text: str) -> None:
+    font = image_font(22, True)
+    width = draw.textlength(text, font=font)
+    x, y = position
+    draw.rounded_rectangle((x - 10, y - 6, x + width + 10, y + 32), radius=8, fill="#ffffff", outline="#9fb3c8", width=2)
+    draw.text((x, y), text, font=font, fill="#1f4e79")
+
+
 def diagram_arrow(draw: ImageDraw.ImageDraw, start: tuple[int, int], end: tuple[int, int], label: str = "") -> None:
     draw.line([start, end], fill="#486581", width=5)
     dx, dy = end[0] - start[0], end[1] - start[1]
@@ -277,23 +306,44 @@ def build_diagrams() -> None:
     DIAGRAMS.mkdir(parents=True, exist_ok=True)
 
     def schema(draw: ImageDraw.ImageDraw) -> None:
-        diagram_box(draw, (90, 210, 560, 465), "User", "username, email, name,\npassword_hash, source", "#dbeafe")
-        diagram_box(draw, (940, 210, 1410, 465), "User", "username, email, name,\npassword_hash, source", "#dbeafe")
-        diagram_box(draw, (650, 545, 1120, 770), "Circle", "circle_id, name,\nsource_label, owner_source_id", "#dcfce7")
-        diagram_arrow(draw, (560, 340), (940, 340), "FOLLOWS {since}")
-        diagram_arrow(draw, (350, 465), (720, 545), "IN_CIRCLE")
-        diagram_arrow(draw, (1190, 465), (1010, 545), "IN_CIRCLE")
+        user_lines = [
+            "username: String  (unique)", "email: String  (unique)", "name: String",
+            "name_lc: String  (text index)", "password_hash: String  (bcrypt)",
+            "bio: String?", "location: String?", "joined_at: DateTime",
+            "updated_at: DateTime?", "source_id: Integer  (unique, SNAP id)",
+            "source: 'snap' | 'app'",
+        ]
+        property_box(draw, (60, 150, 560, 590), ":User", user_lines, "#dbeafe")
+        property_box(draw, (1140, 150, 1640, 590), ":User", user_lines, "#dbeafe")
+        property_box(draw, (600, 690, 1100, 930), ":Circle", [
+            "circle_id: String  (unique)", "name: String", "source_label: String",
+            "owner_source_id: Integer", "source: 'snap'",
+        ], "#dcfce7")
+        diagram_arrow(draw, (560, 300), (1140, 300))
+        label(draw, (650, 245), "FOLLOWS  { since: DateTime }")
+        diagram_arrow(draw, (310, 590), (640, 760))
+        label(draw, (300, 650), "IN_CIRCLE")
+        diagram_arrow(draw, (1390, 590), (1060, 760))
+        label(draw, (1250, 650), "IN_CIRCLE")
 
     def architecture(draw: ImageDraw.ImageDraw) -> None:
-        diagram_box(draw, (60, 260, 390, 510), "CLI", "Rich menus, prompts,\nShow Cypher", "#fef3c7")
-        services = [(500, "AuthService"), (750, "ProfileService"), (1000, "GraphService"), (1250, "SearchService"), (1500, "VisualizationService")]
-        for x, title in services:
-            diagram_box(draw, (x, 155, x + 220, 510), title, "validation and\nbusiness rules", "#e0e7ff")
-            diagram_arrow(draw, (390, 385), (x, 340))
-        diagram_box(draw, (700, 635, 1080, 835), "Database", "Neo4j driver boundary\nparameterized reads/writes", "#fee2e2")
-        diagram_box(draw, (1170, 635, 1550, 835), "QueryLog", "action labels, ordered\nredacted query entries", "#fce7f3")
-        diagram_arrow(draw, (890, 510), (890, 635))
-        diagram_arrow(draw, (1400, 510), (1360, 635))
+        diagram_box(draw, (40, 150, 330, 340), "Rich CLI", "python -m cyphercircle", "#fef3c7")
+        diagram_box(draw, (40, 400, 330, 590), "Flask web UI", "make web", "#fef3c7")
+        property_box(draw, (430, 120, 830, 640), "Service layer", [
+            "AuthService", "ProfileService", "GraphService", "SearchService",
+            "StartupService", "VisualizationService", "", "validation and errors",
+            "dataclass results",
+        ], "#e0e7ff")
+        diagram_box(draw, (930, 290, 1230, 470), "queries.py", "named, parameterized Cypher", "#e0e7ff")
+        diagram_box(draw, (1330, 150, 1700, 380), "Database (db.py)", "only module importing the Neo4j driver; redacted QueryLog", "#fee2e2")
+        diagram_box(draw, (1330, 470, 1700, 640), "Neo4j 5.26", "Community, Docker", "#dcfce7")
+        diagram_box(draw, (930, 720, 1700, 880), "Data scripts", "download, preprocess, load, verify (SNAP ego-Twitter)", "#f1f5f9")
+        diagram_arrow(draw, (330, 245), (430, 300))
+        diagram_arrow(draw, (330, 495), (430, 450))
+        diagram_arrow(draw, (830, 380), (930, 380))
+        diagram_arrow(draw, (1230, 360), (1330, 290))
+        diagram_arrow(draw, (1515, 380), (1515, 470))
+        diagram_arrow(draw, (1515, 720), (1515, 640))
 
     def pipeline(draw: ImageDraw.ImageDraw) -> None:
         entries = [(40, "SNAP archive", "twitter.tar.gz"), (360, "Download", "checksum + extraction"), (680, "Preprocess", "select, clean, enrich"), (1000, "CSV outputs", "users, follows, circles"), (1320, "Loader", "batched UNWIND"), (1640, "Neo4j", "VERIFY_COUNTS")]
@@ -311,8 +361,8 @@ def build_diagrams() -> None:
         diagram_arrow(draw, (900, 390), (1080, 390))
         diagram_arrow(draw, (1430, 390), (1550, 390))
 
-    save_diagram("schema", (1500, 850), schema)
-    save_diagram("architecture", (1800, 900), architecture)
+    save_diagram("schema", (1700, 980), schema)
+    save_diagram("architecture", (1760, 930), architecture)
     save_diagram("pipeline", (1900, 680), pipeline)
     save_diagram("use_cases", (1900, 850), use_cases)
 
@@ -361,7 +411,7 @@ def report_styles() -> Any:
     result.add(ParagraphStyle("H2Report", parent=result["Heading2"], fontName="Helvetica-Bold", fontSize=18, leading=23, textColor=colors.HexColor("#102a43"), spaceBefore=15, spaceAfter=7, keepWithNext=True))
     result.add(ParagraphStyle("H3Report", parent=result["Heading3"], fontName="Helvetica-Bold", fontSize=12.5, leading=16, textColor=colors.HexColor("#243b53"), spaceBefore=9, spaceAfter=4, keepWithNext=True))
     result.add(ParagraphStyle("BodyReport", parent=result["BodyText"], fontName="Helvetica", fontSize=9.2, leading=13, textColor=colors.HexColor("#243b53"), spaceAfter=5))
-    result.add(ParagraphStyle("CodeReport", parent=result["Code"], fontName="Courier", fontSize=6.5, leading=8, leftIndent=7, rightIndent=7, backColor=colors.HexColor("#f0f4f8"), borderColor=colors.HexColor("#d9e2ec"), borderWidth=0.5, borderPadding=5, spaceBefore=3, spaceAfter=7))
+    result.add(ParagraphStyle("CodeReport", parent=result["Code"], fontName="Courier", fontSize=7.8, leading=9.6, leftIndent=7, rightIndent=7, backColor=colors.HexColor("#f0f4f8"), borderColor=colors.HexColor("#d9e2ec"), borderWidth=0.5, borderPadding=5, spaceBefore=3, spaceAfter=7))
     result.add(ParagraphStyle("Caption", parent=result["BodyText"], fontName="Helvetica-Oblique", fontSize=8, leading=10, alignment=TA_CENTER, textColor=colors.HexColor("#486581"), spaceAfter=8))
     return result
 
@@ -427,9 +477,12 @@ def report_flowables(markdown: str, style: Any) -> list[Any]:
             image_path = resolve_report_image(raw_path)
             with Image.open(image_path) as image:
                 width, height = image.size
-            scale = min((6.6 * inch) / width, (4.2 * inch) / height, 1)
-            result.append(PdfImage(str(image_path), width=width * scale, height=height * scale))
-            result.append(Paragraph(inline(alt), style["Caption"]))
+            scale = min((6.6 * inch) / width, (5.2 * inch) / height, 1)
+            # Keep each figure and its caption on the same page.
+            result.append(KeepTogether([
+                PdfImage(str(image_path), width=width * scale, height=height * scale),
+                Paragraph(inline(alt), style["Caption"]),
+            ]))
             index += 1
         elif line.startswith("# "):
             flush()
