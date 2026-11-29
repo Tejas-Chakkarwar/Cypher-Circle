@@ -381,7 +381,7 @@ Because both interfaces share the services, a use case behaves the same in the c
 
 ## Reproducibility and Setup
 
-The project runs on any machine with Python 3.13 and Docker. The commands below build the same database described in this report.
+The project runs on any machine with Python 3.13, Docker Desktop (running), and `make`. `make data` needs internet access once, to download the 22 MB SNAP archive. Run the commands below from the `source_code/` folder; they build the same database described in this report. The README's Quick start section lists fixes for common setup problems, such as a busy port or Docker not running.
 
 ```sh
 python3.13 -m venv .venv
