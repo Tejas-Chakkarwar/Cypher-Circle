@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 
 from PIL import Image, ImageDraw, ImageFont
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
@@ -256,49 +256,57 @@ def image_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageF
     return ImageFont.load_default(size=size)
 
 
+INK = "#1a1a1a"
+NODE_FILL = "#f4f4f4"
+
+
 def diagram_box(draw: ImageDraw.ImageDraw, coords: tuple[int, int, int, int], title: str, body: str, fill: str) -> None:
-    draw.rounded_rectangle(coords, radius=18, fill=fill, outline="#183b56", width=3)
+    draw.rounded_rectangle(coords, radius=14, fill=NODE_FILL, outline=INK, width=3)
     x1, y1, x2, _ = coords
-    draw.text((x1 + 18, y1 + 14), title, font=image_font(27, True), fill="#102a43")
+    draw.text((x1 + 18, y1 + 14), title, font=image_font(27, True), fill=INK)
     width = max(16, (x2 - x1 - 36) // 14)
-    draw.multiline_text((x1 + 18, y1 + 62), "\n".join(textwrap.wrap(body, width=width)), font=image_font(20), fill="#243b53", spacing=4)
+    draw.multiline_text((x1 + 18, y1 + 62), "\n".join(textwrap.wrap(body, width=width)), font=image_font(20), fill=INK, spacing=4)
 
 
 def property_box(draw: ImageDraw.ImageDraw, coords: tuple[int, int, int, int], title: str, lines: list[str], fill: str) -> None:
     """Draw a node box with a bold label header and one property per line."""
-    draw.rounded_rectangle(coords, radius=18, fill=fill, outline="#183b56", width=3)
+    draw.rounded_rectangle(coords, radius=14, fill=NODE_FILL, outline=INK, width=3)
     x1, y1, x2, _ = coords
-    draw.text((x1 + 22, y1 + 16), title, font=image_font(30, True), fill="#102a43")
-    draw.line([(x1 + 3, y1 + 64), (x2 - 3, y1 + 64)], fill="#183b56", width=2)
+    draw.text((x1 + 22, y1 + 16), title, font=image_font(30, True), fill=INK)
+    draw.line([(x1 + 3, y1 + 64), (x2 - 3, y1 + 64)], fill=INK, width=2)
     for index, line in enumerate(lines):
-        draw.text((x1 + 22, y1 + 80 + index * 31), line, font=image_font(21), fill="#243b53")
+        draw.text((x1 + 22, y1 + 80 + index * 31), line, font=image_font(21), fill=INK)
 
 
 def label(draw: ImageDraw.ImageDraw, position: tuple[int, int], text: str) -> None:
     font = image_font(22, True)
     width = draw.textlength(text, font=font)
     x, y = position
-    draw.rounded_rectangle((x - 10, y - 6, x + width + 10, y + 32), radius=8, fill="#ffffff", outline="#9fb3c8", width=2)
-    draw.text((x, y), text, font=font, fill="#1f4e79")
+    draw.rectangle((x - 10, y - 6, x + width + 10, y + 32), fill="#ffffff")
+    draw.text((x, y), text, font=font, fill=INK)
 
 
 def diagram_arrow(draw: ImageDraw.ImageDraw, start: tuple[int, int], end: tuple[int, int], label: str = "") -> None:
-    draw.line([start, end], fill="#486581", width=5)
+    draw.line([start, end], fill=INK, width=4)
     dx, dy = end[0] - start[0], end[1] - start[1]
     length = max((dx * dx + dy * dy) ** 0.5, 1)
     ux, uy = dx / length, dy / length
     left = (int(end[0] - 18 * ux + 10 * uy), int(end[1] - 18 * uy - 10 * ux))
     right = (int(end[0] - 18 * ux - 10 * uy), int(end[1] - 18 * uy + 10 * ux))
-    draw.polygon([end, left, right], fill="#486581")
+    draw.polygon([end, left, right], fill=INK)
     if label:
-        draw.text(((start[0] + end[0]) // 2 + 8, (start[1] + end[1]) // 2 - 27), label, font=image_font(18, True), fill="#486581")
+        draw.text(((start[0] + end[0]) // 2 + 8, (start[1] + end[1]) // 2 - 27), label, font=image_font(18, True), fill=INK)
 
 
 def save_diagram(name: str, size: tuple[int, int], painter: Any) -> None:
-    image = Image.new("RGB", size, "#f7fafc")
+    image = Image.new("RGB", size, "#ffffff")
     draw = ImageDraw.Draw(image)
-    draw.text((35, 25), name.replace("_", " ").title(), font=image_font(35, True), fill="#102a43")
     painter(draw)
+    # Trim the unused margin; the figure caption in the report names the diagram.
+    from PIL import ImageChops
+    box = ImageChops.difference(image, Image.new("RGB", size, "#ffffff")).getbbox()
+    if box:
+        image = image.crop((max(box[0] - 24, 0), max(box[1] - 24, 0), min(box[2] + 24, size[0]), min(box[3] + 24, size[1])))
     image.save(DIAGRAMS / f"{name}.png", format="PNG", optimize=False)
 
 
@@ -370,10 +378,32 @@ def build_diagrams() -> None:
 def inline(value: str) -> str:
     value = escape(value, {'"': "&quot;"})
     mark = re.escape(chr(96))
-    value = re.sub(mark + r"([^" + mark + r"]+)" + mark, r'<font name="Courier">\1</font>', value)
+    value = re.sub(mark + r"([^" + mark + r"]+)" + mark, r'<font name="Courier" size="8.6">\1</font>', value)
     value = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", value)
     value = re.sub(r"\*([^*]+)\*", r"<i>\1</i>", value)
     return value
+
+
+def small_caps(text: str, size: float) -> str:
+    """Render text in small capitals, the IEEE style for section headings."""
+    small = round(size * 0.78, 2)
+    words = []
+    for word in escape(text).split(" "):
+        if re.fullmatch(r"[IVXLC]+\.|[A-Z]\.|&amp;", word) or not word:
+            words.append(word)
+        else:
+            words.append(f'{word[0].upper()}<font size="{small}">{word[1:].upper()}</font>')
+    return " ".join(words)
+
+
+def roman(number: int) -> str:
+    numerals = [(10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+    result = ""
+    for value, symbol in numerals:
+        while number >= value:
+            result += symbol
+            number -= value
+    return result
 
 
 def resolve_report_image(raw_path: str) -> Path:
@@ -405,33 +435,125 @@ def resolve_report_image(raw_path: str) -> Path:
     return resolved
 
 
+SERIF_CANDIDATES = {
+    "Serif": ("/System/Library/Fonts/Supplemental/Times New Roman.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+    "Serif-Bold": ("/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),
+    "Serif-Italic": ("/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf"),
+    "Serif-BoldItalic": ("/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf"),
+}
+BUILTIN_SERIF = {"Serif": "Times-Roman", "Serif-Bold": "Times-Bold", "Serif-Italic": "Times-Italic", "Serif-BoldItalic": "Times-BoldItalic"}
+
+
+@lru_cache(maxsize=None)
+def serif_fonts() -> dict[str, str]:
+    """Register a Unicode Times-style family, falling back to the built-in Times."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.lib.fonts import addMapping
+
+    names: dict[str, str] = {}
+    for name, candidates in SERIF_CANDIDATES.items():
+        path = next((Path(candidate) for candidate in candidates if Path(candidate).is_file()), None)
+        if path is None:
+            return dict(BUILTIN_SERIF)
+        pdfmetrics.registerFont(TTFont(f"CC{name}", str(path)))
+        names[name] = f"CC{name}"
+    addMapping(names["Serif"], 0, 0, names["Serif"])
+    addMapping(names["Serif"], 1, 0, names["Serif-Bold"])
+    addMapping(names["Serif"], 0, 1, names["Serif-Italic"])
+    addMapping(names["Serif"], 1, 1, names["Serif-BoldItalic"])
+    return names
+
+
+TEXT_WIDTH = 6.5 * inch
+
+
 def report_styles() -> Any:
+    fonts = serif_fonts()
+    ink = colors.HexColor("#000000")
     result = getSampleStyleSheet()
-    result.add(ParagraphStyle("ReportTitle", parent=result["Title"], fontName="Helvetica-Bold", fontSize=28, leading=34, textColor=colors.HexColor("#102a43"), alignment=TA_CENTER, spaceAfter=16))
-    result.add(ParagraphStyle("H2Report", parent=result["Heading2"], fontName="Helvetica-Bold", fontSize=18, leading=23, textColor=colors.HexColor("#102a43"), spaceBefore=15, spaceAfter=7, keepWithNext=True))
-    result.add(ParagraphStyle("H3Report", parent=result["Heading3"], fontName="Helvetica-Bold", fontSize=12.5, leading=16, textColor=colors.HexColor("#243b53"), spaceBefore=9, spaceAfter=4, keepWithNext=True))
-    result.add(ParagraphStyle("BodyReport", parent=result["BodyText"], fontName="Helvetica", fontSize=9.2, leading=13, textColor=colors.HexColor("#243b53"), spaceAfter=5))
-    result.add(ParagraphStyle("CodeReport", parent=result["Code"], fontName="Courier", fontSize=7.8, leading=9.6, leftIndent=7, rightIndent=7, backColor=colors.HexColor("#f0f4f8"), borderColor=colors.HexColor("#d9e2ec"), borderWidth=0.5, borderPadding=5, spaceBefore=3, spaceAfter=7))
-    result.add(ParagraphStyle("Caption", parent=result["BodyText"], fontName="Helvetica-Oblique", fontSize=8, leading=10, alignment=TA_CENTER, textColor=colors.HexColor("#486581"), spaceAfter=8))
+    base = dict(fontName=fonts["Serif"], textColor=ink)
+    result.add(ParagraphStyle("ReportTitle", parent=result["Title"], fontName=fonts["Serif"], fontSize=24, leading=29, textColor=ink, alignment=TA_CENTER, spaceAfter=14))
+    result.add(ParagraphStyle("Author", parent=result["BodyText"], **base, fontSize=10.5, leading=13, alignment=TA_CENTER))
+    result.add(ParagraphStyle("Abstract", parent=result["BodyText"], fontName=fonts["Serif-Bold"], textColor=ink, fontSize=9.6, leading=11.8, alignment=TA_JUSTIFY, firstLineIndent=12, spaceBefore=10, spaceAfter=8))
+    result.add(ParagraphStyle("H2Report", parent=result["Heading2"], **base, fontSize=11, leading=14, alignment=TA_CENTER, spaceBefore=14, spaceAfter=6, keepWithNext=True))
+    result.add(ParagraphStyle("H3Report", parent=result["Heading3"], fontName=fonts["Serif-Italic"], textColor=ink, fontSize=10.5, leading=13, spaceBefore=8, spaceAfter=4, keepWithNext=True))
+    result.add(ParagraphStyle("BodyReport", parent=result["BodyText"], **base, fontSize=10.5, leading=13.2, alignment=TA_JUSTIFY, firstLineIndent=12, spaceAfter=3))
+    result.add(ParagraphStyle("ListReport", parent=result["BodyText"], **base, fontSize=10.5, leading=13.2, alignment=TA_JUSTIFY))
+    result.add(ParagraphStyle("CellReport", parent=result["BodyText"], **base, fontSize=8.8, leading=10.6))
+    result.add(ParagraphStyle("CodeReport", parent=result["Code"], fontName="Courier", fontSize=7.9, leading=9.4, leftIndent=16, textColor=ink, spaceBefore=4, spaceAfter=7))
+    result.add(ParagraphStyle("Caption", parent=result["BodyText"], **base, fontSize=8.6, leading=10.4, alignment=TA_JUSTIFY, spaceBefore=4, spaceAfter=10))
+    result.add(ParagraphStyle("TableCaption", parent=result["BodyText"], **base, fontSize=8.6, leading=10.4, alignment=TA_CENTER, spaceBefore=8, spaceAfter=0, keepWithNext=True))
+    result.add(ParagraphStyle("Reference", parent=result["BodyText"], **base, fontSize=8.8, leading=10.6, leftIndent=20, firstLineIndent=-20, spaceAfter=2))
     return result
 
 
-def parse_table(lines: list[str], style: Any) -> Table:
+def parse_table(lines: list[str], style: Any, caption: str | None = None, number: int = 0) -> list[Any]:
+    """Render a Markdown table with IEEE-style horizontal rules and an optional caption above it."""
     rows = []
     for line in lines:
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if all(set(cell) <= {"-", ":", " "} for cell in cells):
             continue
-        rows.append([Paragraph(inline(cell), style["BodyReport"]) for cell in cells])
-    result = Table(rows, repeatRows=1, hAlign="LEFT")
-    result.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#d9e2ec")),
-        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#bcccdc")),
+        rows.append([Paragraph(inline(cell), style["CellReport"]) for cell in cells])
+    columns = max(len(row) for row in rows)
+    # Approximate glyph widths in points: Courier is 0.6 em, the serif about 0.5 em.
+    code_pt, text_pt, padding = 0.6 * 8.6, 0.5 * 8.8, 10
+
+    def cell_points(cell: str) -> float:
+        code = sum(len(part) for part in re.findall(r"`([^`]*)`", cell))
+        return len(re.sub(r"`[^`]*`|\*", "", cell)) * text_pt + code * code_pt + padding
+
+    def longest_word_points(cell: str) -> float:
+        words = re.findall(r"`[^`]*`|\S+", cell)
+        return max((len(word.strip("`")) * (code_pt if word.startswith("`") else text_pt) for word in words), default=0) + padding
+
+    body_lines = [line for line in lines if not set(line.strip()) <= {"|", "-", ":", " "}]
+    split = [line.strip().strip("|").split("|") for line in body_lines]
+    natural = [max(cell_points(row[index]) if index < len(row) else padding for row in split) for index in range(columns)]
+    minimum = [max(longest_word_points(row[index]) if index < len(row) else padding for row in split) for index in range(columns)]
+    if sum(natural) <= TEXT_WIDTH:
+        # Everything fits on one line: share the spare width evenly.
+        spare = (TEXT_WIDTH - sum(natural)) / columns
+        widths = [width + spare for width in natural]
+    elif sum(minimum) >= TEXT_WIDTH:
+        widths = [TEXT_WIDTH * width / sum(minimum) for width in minimum]
+    else:
+        # Give every column room for its longest word, then share the rest by need.
+        extra = [max(width - floor, 0) for width, floor in zip(natural, minimum)]
+        spare = TEXT_WIDTH - sum(minimum)
+        widths = [floor + spare * need / sum(extra) for floor, need in zip(minimum, extra)]
+    table = Table(rows, colWidths=widths, repeatRows=1, hAlign="CENTER")
+    table.setStyle(TableStyle([
+        ("LINEABOVE", (0, 0), (-1, 0), 0.9, colors.black),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.black),
+        ("LINEBELOW", (0, -1), (-1, -1), 0.9, colors.black),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]))
-    return result
+    parts: list[Any] = []
+    if caption:
+        parts.append(Paragraph(f"TABLE {roman(number)}", style["TableCaption"]))
+        parts.append(Paragraph(small_caps(caption, 8.6), style["TableCaption"]))
+        parts.append(Spacer(1, 4))
+    parts.append(table)
+    # Keep a caption on the same page as its table.
+    return [KeepTogether(parts), Spacer(1, 8)]
+
+
+def author_block(lines: list[str], style: Any) -> Table:
+    cells = []
+    for line in lines:
+        name, student_id, email = [part.strip() for part in line.split("|")]
+        cells.append([
+            Paragraph(f'<font size="12">{escape(name)}</font>', style["Author"]),
+            Paragraph(escape(student_id), style["Author"]),
+            Paragraph(escape(email), style["Author"]),
+        ])
+    table = Table([cells], colWidths=[TEXT_WIDTH / len(cells)] * len(cells), hAlign="CENTER")
+    table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    return table
 
 
 def report_flowables(markdown: str, style: Any) -> list[Any]:
@@ -440,6 +562,9 @@ def report_flowables(markdown: str, style: Any) -> list[Any]:
     paragraph: list[str] = []
     fence = chr(96) * 3
     index = 0
+    figure_number = 0
+    table_number = 0
+    pending_caption: str | None = None
 
     def flush() -> None:
         if paragraph:
@@ -450,11 +575,29 @@ def report_flowables(markdown: str, style: Any) -> list[Any]:
 
     while index < len(lines):
         line = lines[index]
-        if line.strip() == "<!-- PAGEBREAK -->":
+        stripped = line.strip()
+        if stripped == "<!-- PAGEBREAK -->":
             flush()
             result.append(PageBreak())
             index += 1
-        elif not line.strip():
+        elif stripped in {"::: authors", "::: abstract", "::: center"}:
+            flush()
+            block = []
+            index += 1
+            while index < len(lines) and lines[index].strip() != ":::":
+                if lines[index].strip():
+                    block.append(lines[index].strip())
+                index += 1
+            if index >= len(lines):
+                raise RuntimeError(f"unterminated report block: {stripped}")
+            index += 1
+            if stripped == "::: authors":
+                result.extend([author_block(block, style), Spacer(1, 6)])
+            elif stripped == "::: center":
+                result.extend(Paragraph(inline(item), style["Author"]) for item in block)
+            else:
+                result.append(Paragraph("<i>Abstract</i>\u2014" + inline(" ".join(block)), style["Abstract"]))
+        elif not stripped:
             flush()
             index += 1
         elif line.startswith(fence):
@@ -470,33 +613,37 @@ def report_flowables(markdown: str, style: Any) -> list[Any]:
             index += 1
         elif line.startswith("![") and line.endswith(")"):
             flush()
-            match = re.fullmatch(r"!\[([^]]*)\]\(([^)]+)\)", line.strip())
+            match = re.fullmatch(r"!\[([^]]*)\]\(([^)]+)\)", stripped)
             if not match:
                 raise RuntimeError(f"invalid report image syntax: {line}")
             alt, raw_path = match.groups()
             image_path = resolve_report_image(raw_path)
             with Image.open(image_path) as image:
                 width, height = image.size
-            scale = min((6.6 * inch) / width, (5.2 * inch) / height, 1)
+            scale = min(TEXT_WIDTH / width, (4.6 * inch) / height, 1)
+            figure_number += 1
             # Keep each figure and its caption on the same page.
             result.append(KeepTogether([
+                Spacer(1, 4),
                 PdfImage(str(image_path), width=width * scale, height=height * scale),
-                Paragraph(inline(alt), style["Caption"]),
+                Paragraph(f"Fig. {figure_number}.&nbsp;&nbsp;" + inline(alt), style["Caption"]),
             ]))
+            index += 1
+        elif line.startswith("Table: "):
+            flush()
+            pending_caption = stripped[len("Table: "):]
             index += 1
         elif line.startswith("# "):
             flush()
-            result.extend([Spacer(1, 0.4 * inch), Paragraph(inline(line[2:]), style["ReportTitle"])])
+            result.append(Paragraph(inline(line[2:]), style["ReportTitle"]))
             index += 1
-        elif line.startswith("## ") or line.startswith("### "):
+        elif line.startswith("## "):
             flush()
-            level = "H2Report" if line.startswith("## ") else "H3Report"
-            offset = 3 if level == "H2Report" else 4
-            result.append(Paragraph(inline(line[offset:]), style[level]))
+            result.append(Paragraph(small_caps(line[3:], 11), style["H2Report"]))
             index += 1
-        elif line.strip() == "---":
+        elif line.startswith("### "):
             flush()
-            result.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#bcccdc"), spaceBefore=5, spaceAfter=7))
+            result.append(Paragraph(inline(line[4:]), style["H3Report"]))
             index += 1
         elif line.startswith("|"):
             flush()
@@ -504,38 +651,53 @@ def report_flowables(markdown: str, style: Any) -> list[Any]:
             while index < len(lines) and lines[index].startswith("|"):
                 table_lines.append(lines[index])
                 index += 1
-            result.extend([parse_table(table_lines, style), Spacer(1, 5)])
+            if pending_caption:
+                table_number += 1
+            result.extend(parse_table(table_lines, style, pending_caption, table_number))
+            pending_caption = None
+        elif re.match(r"^\[\d+\] ", line):
+            flush()
+            result.append(Paragraph(inline(stripped), style["Reference"]))
+            index += 1
         elif line.startswith("- ") or line.startswith("* "):
             flush()
             items = []
             while index < len(lines) and (lines[index].startswith("- ") or lines[index].startswith("* ")):
-                items.append(ListItem(Paragraph(inline(lines[index][2:]), style["BodyReport"])))
+                items.append(ListItem(Paragraph(inline(lines[index][2:]), style["ListReport"]), leftIndent=24))
                 index += 1
-            result.extend([ListFlowable(items, bulletType="bullet", leftIndent=17), Spacer(1, 3)])
+            result.extend([ListFlowable(items, bulletType="bullet", start="\u2022", leftIndent=24, bulletFontName=serif_fonts()["Serif"], bulletFontSize=9), Spacer(1, 4)])
         else:
             paragraph.append(line)
             index += 1
     flush()
-    return result
+    # A heading must not be left alone at the bottom of a page: join it to a
+    # following table or figure group, which is otherwise moved as one block.
+    joined: list[Any] = []
+    for flowable in result:
+        if isinstance(flowable, KeepTogether):
+            headings: list[Any] = []
+            while joined and isinstance(joined[-1], Paragraph) and getattr(joined[-1].style, "keepWithNext", False):
+                headings.insert(0, joined.pop())
+            if headings:
+                flowable = KeepTogether([*headings, *flowable._content])
+        joined.append(flowable)
+    return joined
 
 
 def page_decor(canvas: Any, document: Any) -> None:
     canvas.saveState()
-    width, height = letter
-    canvas.setStrokeColor(colors.HexColor("#d9e2ec"))
-    canvas.line(0.65 * inch, height - 0.48 * inch, width - 0.65 * inch, height - 0.48 * inch)
-    canvas.setFont("Helvetica", 7.5)
-    canvas.setFillColor(colors.HexColor("#627d98"))
-    canvas.drawString(0.65 * inch, 0.32 * inch, "Cypher Circle - SJSU CS157C")
-    canvas.drawRightString(width - 0.65 * inch, 0.32 * inch, f"Page {document.page}")
+    width, _ = letter
+    canvas.setFont(serif_fonts()["Serif"], 9)
+    canvas.drawCentredString(width / 2, 0.5 * inch, str(document.page))
     canvas.restoreState()
 
 
 def build_pdf() -> None:
     document = BaseDocTemplate(
-        str(PDF), pagesize=letter, rightMargin=0.65 * inch, leftMargin=0.65 * inch,
-        topMargin=0.65 * inch, bottomMargin=0.55 * inch, title="Cypher Circle",
-        author="Cypher Circle team",
+        str(PDF), pagesize=letter, rightMargin=1.0 * inch, leftMargin=1.0 * inch,
+        topMargin=0.85 * inch, bottomMargin=0.85 * inch,
+        title="Cypher Circle: A Social Network on a Neo4j Property Graph",
+        author="Tejas Chakkarwar, Daniel Nguyen, Thanh Trung Nguyen",
     )
     frame = Frame(document.leftMargin, document.bottomMargin, document.width, document.height, id="normal")
     document.addPageTemplates([PageTemplate(id="report", frames=[frame], onPage=page_decor)])

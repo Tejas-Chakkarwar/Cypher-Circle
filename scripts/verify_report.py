@@ -9,10 +9,10 @@ from pathlib import Path
 from PIL import Image
 
 HEADINGS = (
-    "Property Graph Schema", "Dataset", "Architecture", "Use Cases",
-    "Security and Correctness", "Reproducibility and Setup",
-    "Testing and Acceptance", "Team Responsibilities", "Limitations and Future Work",
-    "UC-13",
+    "Team Information", "Team Responsibilities", "Property Graph Schema",
+    "Dataset Information", "Use Case Evidence", "System Architecture",
+    "Security and Correctness", "Testing and Verification", "Reproducibility and Setup",
+    "Limitations and Future Work", "Conclusion", "References", "UC-13",
 )
 
 
@@ -30,7 +30,8 @@ def verify(pdf: Path, render_dir: Path | None = None) -> int:
     match = re.search(r"^Pages:\s+(\d+)", info, re.MULTILINE)
     pages = int(match.group(1)) if match else 0
     text = command(["pdftotext", str(pdf), "-"])
-    missing = [heading for heading in HEADINGS if heading not in text]
+    # Section headings are set in small capitals, so compare without case.
+    missing = [heading for heading in HEADINGS if heading.lower() not in text.lower()]
     if pages < 1:
         raise RuntimeError("PDF has no pages")
     if missing:
