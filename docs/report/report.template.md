@@ -1,153 +1,182 @@
-# Cypher Circle
+# Cypher Circle: A Social Network on a Neo4j Property Graph
 
-**A social network on a Neo4j property graph**
+::: authors
+Tejas Chakkarwar | Student ID: 018957510 | tejas.chakkarwar@sjsu.edu
+Daniel Nguyen | Student ID: 017159831 | daniel.nguyen03@sjsu.edu
+Thanh Trung Nguyen | Student ID: 017169724 | thanhtrung.nguyen01@sjsu.edu
+:::
 
-Team Project Report · SJSU CS157C NoSQL Database Systems · Fall 2026
-
+::: center
+CS157C NoSQL Database Systems, San José State University, Fall 2026
 Source code: https://github.com/Tejas-Chakkarwar/Cypher-Circle
+:::
 
-| Item | Summary |
-|---|---|
-| Application interface | Python 3.13: a Rich console app (`make run`) and a Flask web app (`make web`) |
-| Database | Neo4j 5.26.0 Community, accessed only through the official Neo4j Python driver |
-| Public dataset | SNAP ego-Twitter (Stanford Network Analysis Project) |
-| Final database size | 3,273 nodes and 62,290 relationships |
-| Use cases | All 13 required use cases, available in both interfaces |
+::: abstract
+Social networks are naturally modeled as graphs, in which people are nodes and their relationships are edges. This report presents Cypher Circle, a social networking application whose data is stored as a property graph in Neo4j 5.26 and whose application interface is written in Python. The graph is populated from the public SNAP ego-Twitter dataset: 3,187 users, 60,991 directed follow relationships, and 86 user-curated circles taken from 23 ego networks, for a total of 3,273 nodes and 62,290 relationships. Because the dataset contains only numeric identifiers, the team generated descriptive profile attributes deterministically and documents them separately from the public data. The application provides a console interface and a web interface over a shared service layer, and both implement all thirteen required use cases, from registration and profile management to two-hop friend recommendations and directed shortest-path degrees of separation. Every operation is a named, parameterized Cypher query. The report describes the property graph schema, the preparation and loading of the dataset, and the evidence for each use case, and closes with the architecture, security measures, and the 150 automated tests that verify the system.
+:::
 
-Every Cypher query shown in this report is inserted at build time from `cyphercircle/queries.py`, the single file that holds all of the application's Cypher, so the report always matches the submitted code.
+## I. Introduction
 
-<!-- PAGEBREAK -->
+Graph databases store relationships as first-class data, which makes them well suited to questions that relational systems answer only through repeated joins: who a person follows, who follows them, which people two users have in common, and how many steps separate two members of a network. The objective of this project was to design and implement a social networking application on Neo4j that answers such questions directly in Cypher, using a real public dataset and an application interface through which users perform every operation, without writing queries in the Neo4j Browser.
 
-## A. Team Information
+Cypher Circle meets this objective with the following contributions:
 
-| Team member | Email | GitHub |
-|---|---|---|
-| Tejas Chakkarwar | tejas.chakkarwar@sjsu.edu | `Tejas-Chakkarwar` |
-| Daniel Nguyen | daniel.nguyen03@sjsu.edu | `deeedaniel` |
-| Thanh Trung Nguyen | thanhtrung.nguyen01@sjsu.edu | `Tofuu2212` |
+- A property graph model with two node labels and two directed relationship types that supports all thirteen required use cases (Section III).
+- A deterministic pipeline that downloads, verifies, filters, cleans, enriches, and loads the SNAP ego-Twitter dataset, and that clearly separates public data from team-generated attributes (Section IV).
+- Two interfaces, a Rich console application and a Flask web application, that share one service layer and expose every use case (Section V).
+- A single module of named, parameterized Cypher queries, a test suite of 150 automated tests, and continuous integration that loads the dataset into Neo4j on every change (Sections VI to VIII).
 
-### Team Responsibilities
+The remainder of this report is organized as follows. Section II lists the team and its responsibilities. Section III presents the property graph schema, and Section IV the dataset, its preparation, and its loading. Section V provides the evidence for each use case. Sections VI to IX describe the architecture, security, testing, and setup. Section X discusses limitations, and Section XI concludes.
 
-| Area | Member | Main files |
-|---|---|---|
-| Graph model, Cypher queries, Neo4j access, recommendations and graph traversal, dataset pipeline and loading, Docker setup, CI | Tejas Chakkarwar | `queries.py`, `db.py`, `graph_service.py`, `models.py`, `scripts/download_dataset.py`, `scripts/preprocess.py`, `scripts/load_data.py`, `docker-compose.yml`, `Makefile` |
-| Flask web interface, network visualization, report build tooling | Daniel Nguyen | `web.py`, `web_templates/`, `web_static/`, `viz_service.py`, `scripts/build_report.py` |
-| Rich console interface, authentication, profile and search services, input validation, packaging | Thanh Trung Nguyen | `cli.py`, `auth_service.py`, `profile_service.py`, `search_service.py`, `validation.py`, `scripts/package_project.py` |
+## II. Team Information
 
-## Project Overview
+Table I lists the members of the team, and Table II summarizes the division of work. Each member developed and committed the components listed for them in the shared repository.
 
-Cypher Circle is a small social network in which users register, follow one another, discover people, and explore the shape of their network. Users, follows, and circle memberships are stored as a property graph in Neo4j. The application is written in Python and offers two interfaces over the same service layer: a console application and a web application. Every required use case can be performed through either interface; no use case requires typing Cypher into the Neo4j Browser.
+Table: Team members
 
-The graph structure comes from the public SNAP ego-Twitter dataset: who follows whom, and which users belong to which user-created lists ("circles"). SNAP provides only numeric user IDs, so readable profile fields such as names, usernames, emails, and bios were generated by the team. Section C identifies exactly which data is public and which is synthetic.
-
-The report follows the assignment's structure: **A** team information, **B** property graph schema, **C** dataset information and loading, and **D** evidence for each of the 13 use cases. Supporting sections then describe the architecture, security, how to run the project, and testing.
-
-<!-- PAGEBREAK -->
-
-## B. Property Graph Schema
-
-![Figure 1. Property graph schema. Node labels :User and :Circle with their properties; FOLLOWS is directed from the follower to the followed user and carries a since timestamp; IN_CIRCLE is directed from a user to a circle.](diagrams/schema.png)
-
-### Node labels
-
-| Label | Property | Type | Notes |
+| Name | Student ID | Email | GitHub account |
 |---|---|---|---|
-| `User` | `username` | String | Unique (constraint `user_username_unique`); fixed after registration |
-| `User` | `email` | String | Unique (constraint `user_email_unique`); editable in UC-4 |
-| `User` | `name`, `name_lc` | String | Display name; `name_lc` is the lowercase copy used for search (text index) |
-| `User` | `password_hash` | String | bcrypt hash; the plaintext password is never stored or displayed |
-| `User` | `bio`, `location` | String | Optional profile fields |
-| `User` | `joined_at`, `updated_at` | DateTime | Registration time and last profile edit |
-| `User` | `source_id` | Integer | Original SNAP user ID (unique); absent for users who register in the app |
-| `User` | `source` | String | `snap` for loaded users, `app` for users who register in the application |
-| `Circle` | `circle_id` | String | Unique (constraint `circle_id_unique`), formatted `<ego id>:<line>` |
-| `Circle` | `name`, `source_label`, `owner_source_id` | String / Integer | Display name, the original SNAP list label, and the SNAP ID of the list owner |
+| Tejas Chakkarwar | 018957510 | tejas.chakkarwar@sjsu.edu | `Tejas-Chakkarwar` |
+| Daniel Nguyen | 017159831 | daniel.nguyen03@sjsu.edu | `deeedaniel` |
+| Thanh Trung Nguyen | 017169724 | thanhtrung.nguyen01@sjsu.edu | `Tofuu2212` |
 
-### Relationship types
+### A. Team Responsibilities
+
+Table: Division of responsibilities
+
+| Member | Responsibilities | Principal files |
+|---|---|---|
+| Tejas Chakkarwar | Property graph model, Cypher queries, Neo4j access layer, recommendation and graph-traversal logic, dataset pipeline and loading, Docker setup, continuous integration | `queries.py`, `db.py`, `graph_service.py`, `models.py`, `scripts/download_dataset.py`, `scripts/preprocess.py`, `scripts/load_data.py`, `docker-compose.yml`, `Makefile` |
+| Daniel Nguyen | Flask web interface, network visualization, report generation tooling | `web.py`, `web_templates/`, `web_static/`, `viz_service.py`, `scripts/build_report.py` |
+| Thanh Trung Nguyen | Rich console interface, authentication, profile and search services, input validation, packaging | `cli.py`, `auth_service.py`, `profile_service.py`, `search_service.py`, `validation.py`, `scripts/package_project.py` |
+
+## III. Property Graph Schema
+
+The schema represents people as `User` nodes, Twitter lists as `Circle` nodes, follows as directed `FOLLOWS` relationships, and list membership as `IN_CIRCLE` relationships. Fig. 1 shows the node labels, relationship types, relationship directions, and properties, and Tables III and IV describe them in detail.
+
+![Property graph schema of Cypher Circle. A FOLLOWS relationship is directed from the follower to the followed user and records when the follow began; an IN_CIRCLE relationship is directed from a user to a circle.](diagrams/schema.png)
+
+### A. Node Labels
+
+Table: Node labels and their properties
+
+| Label | Property | Type | Description |
+|---|---|---|---|
+| `User` | `username` | String | Unique handle (constraint `user_username_unique`); fixed after registration |
+| `User` | `email` | String | Unique address (constraint `user_email_unique`); editable in UC-4 |
+| `User` | `name`, `name_lc` | String | Display name and its lowercase copy, used for search (text index) |
+| `User` | `password_hash` | String | bcrypt hash of the password; the password itself is never stored |
+| `User` | `bio`, `location` | String | Optional profile fields |
+| `User` | `joined_at`, `updated_at` | DateTime | Registration time and time of the last profile edit |
+| `User` | `source_id` | Integer | Original SNAP identifier (unique); absent for users who register in the application |
+| `User` | `source` | String | `snap` for loaded users and `app` for registered users |
+| `Circle` | `circle_id` | String | Unique identifier of the form `<ego>:<line>` (constraint `circle_id_unique`) |
+| `Circle` | `name`, `source_label`, `owner_source_id` | String, Integer | Display name, original SNAP list label, and SNAP identifier of the list owner |
+
+### B. Relationship Types
+
+Table: Relationship types
 
 | Type | Direction | Properties | Meaning |
 |---|---|---|---|
-| `FOLLOWS` | `(:User)-[:FOLLOWS]->(:User)` | `since: DateTime` | The start user follows the end user. Direction matters: "Following" and "Followers" are opposite directions of the same relationship type. |
-| `IN_CIRCLE` | `(:User)-[:IN_CIRCLE]->(:Circle)` | none | The user is a member of the circle (a Twitter list from the dataset). |
+| `FOLLOWS` | `(:User)-[:FOLLOWS]->(:User)` | `since: DateTime` | The start user follows the end user. The relationship is directional: the users a person follows and the users who follow that person are traversals in opposite directions. |
+| `IN_CIRCLE` | `(:User)-[:IN_CIRCLE]->(:Circle)` | none | The user is a member of the circle, a Twitter list from the dataset. |
 
-### How the schema supports the use cases
+### C. Constraints and Indexes
 
-| Use case | Graph pattern used |
+Four uniqueness constraints, on `User.username`, `User.email`, `User.source_id`, and `Circle.circle_id`, guarantee identity and support constant-time lookups, and two text indexes on `User.name_lc` and `User.username` support substring search. Neo4j Community Edition does not enforce property existence, so the application validates every required field before each write.
+
+### D. Mapping of Use Cases to Graph Patterns
+
+Table V shows the graph pattern on which each group of use cases relies. Every pattern is expressed directly in Cypher, so that traversal and matching are performed by the database rather than by application code.
+
+Table: Graph patterns used by the use cases
+
+| Use cases | Graph pattern |
 |---|---|
-| UC-1 to UC-4 | Properties of a single `User` node, found through the unique `username` |
-| UC-5, UC-6 | Create or delete one `(me)-[:FOLLOWS]->(target)` relationship |
-| UC-7 | `(me)-[:FOLLOWS]->(u)` for Following; `(u)-[:FOLLOWS]->(me)` for Followers |
-| UC-8 | `(a)-[:FOLLOWS]->(m)<-[:FOLLOWS]-(b)`: users followed by both a and b |
-| UC-9 | `(me)-[:FOLLOWS]->(mid)-[:FOLLOWS]->(rec)`: exactly two hops |
+| UC-1 to UC-4 | Properties of one `User` node, located through the unique `username` |
+| UC-5, UC-6 | Creation or deletion of one relationship `(me)-[:FOLLOWS]->(target)` |
+| UC-7 | `(me)-[:FOLLOWS]->(u)` for following; `(u)-[:FOLLOWS]->(me)` for followers |
+| UC-8 | `(a)-[:FOLLOWS]->(m)<-[:FOLLOWS]-(b)`: users followed by both `a` and `b` |
+| UC-9 | `(me)-[:FOLLOWS]->(mid)-[:FOLLOWS]->(rec)`: paths of exactly two hops |
 | UC-10 to UC-12 | Scans of `User` nodes; popularity counts incoming `FOLLOWS` relationships |
 | UC-13 | `shortestPath((a)-[:FOLLOWS*1..4]->(b))`: a directed path of at most four hops |
 
-The schema uses four uniqueness constraints (on `User.username`, `User.email`, `User.source_id`, and `Circle.circle_id`) and two text indexes (on `User.name_lc` and `User.username`) to support lookups and search. Neo4j Community Edition does not enforce property existence, so required fields are validated by the application before every write.
+## IV. Dataset Information
 
-<!-- PAGEBREAK -->
+### A. Dataset Identification
 
-## C. Dataset Information
-
-### C(a) Dataset Identification
+Table: Dataset identification
 
 | Field | Value |
 |---|---|
 | Dataset name | ego-Twitter (Social circles: Twitter) |
-| Source | SNAP, the Stanford Network Analysis Project at Stanford University |
+| Source | Stanford Network Analysis Project (SNAP), Stanford University [2] |
 | Dataset URL | https://snap.stanford.edu/data/ego-Twitter.html |
-| Download URL | https://snap.stanford.edu/data/twitter.tar.gz |
-| Citation | J. McAuley and J. Leskovec. Learning to Discover Social Circles in Ego Networks. NIPS, 2012. |
+| Archive URL | https://snap.stanford.edu/data/twitter.tar.gz |
+| Reference | J. McAuley and J. Leskovec [1] |
 
-**Description.** ego-Twitter was crawled from public Twitter data. It contains 973 "ego networks". Each ego network centers on one Twitter user (the ego) and records the directed follow relationships among the people that user follows. It also records the ego's Twitter lists, called circles. The full dataset has 81,306 users and 1,768,149 directed follow edges. Users are identified only by numeric IDs; the anonymized profile features in the archive are not used by this project.
+The ego-Twitter dataset was collected from public Twitter data by McAuley and Leskovec to study social circles [1]. It consists of 973 ego networks. Each ego network is centered on one Twitter user, the ego, and records the directed follow relationships among the accounts that the ego follows, together with the ego's Twitter lists, which the dataset calls circles. The complete dataset contains 81,306 users and 1,768,149 directed edges. Users are identified only by numeric identifiers; the anonymized profile features included in the archive are not used in this project.
 
-**Why this dataset.** Twitter follows are directed, which is exactly what the assignment's follow model needs: Following and Followers (UC-7) are genuinely different lists, and paths in UC-13 have a direction. The circles give the graph a second, real node type.
+The dataset was selected because Twitter follows are directed, which matches the follow model of the assignment: the lists of following and followers in UC-7 are genuinely different, and the paths of UC-13 have a direction. The circles provide a second node type with real provenance.
 
-### C(b) Dataset Size
+### B. Dataset Size
 
-The final Neo4j database, counted live by the report builder with the `VERIFY_COUNTS` query:
+The final database was counted with the `VERIFY_COUNTS` query at the time this report was built. Table VII reports the counts per label and relationship type, and Table VIII compares the totals with the required minimums.
+
+Table: Live counts returned by VERIFY_COUNTS
 
 {{LIVE_COUNTS}}
 
+Table: Final database size compared with the required minimums
+
 | Measure | Final database | Required minimum |
 |---|---|---|
-| Nodes | **3,273** (3,187 `User` + 86 `Circle`) | 1,000 |
-| Relationships | **62,290** (60,991 `FOLLOWS` + 1,299 `IN_CIRCLE`) | 5,000 |
+| Nodes | 3,273 (3,187 `User` and 86 `Circle`) | 1,000 |
+| Relationships | 62,290 (60,991 `FOLLOWS` and 1,299 `IN_CIRCLE`) | 5,000 |
 
-Both minimums are exceeded using public data alone, so no synthetic users or relationships had to be added.
+Both minimums are exceeded by public data alone. No synthetic users or synthetic relationships were therefore added.
 
-### C(c) Data Preparation
+### C. Data Preparation
 
-The preprocessing script, `scripts/preprocess.py`, turns the raw archive into four CSV files. It is deterministic: running it twice on the same archive produces byte-identical output.
+The preprocessing script, `scripts/preprocess.py`, converts the raw archive into four CSV files. The process is deterministic: given the same archive, it produces byte-identical output.
 
-- **Download and integrity.** `scripts/download_dataset.py` downloads `twitter.tar.gz`, checks it against the expected SHA-256 hash, and extracts it safely. The archive hash recorded for this build is {{ARCHIVE_SHA256}}.
-- **Filtering (subset selection).** Ego networks are processed in numeric ID order until both the 1,000-user and the 5,000-follow minimums are met. This selected {{EGOS_SELECTED}} of the {{EGOS_TOTAL}} ego networks, which keeps loading fast while comfortably exceeding both minimums.
-- **Transformation (reconstructing ego edges).** Each `.edges` file lists follows among the ego's followees. SNAP documents that the ego follows every user in its file, so the script adds those ego-to-user edges: {{EGO_EDGES_ADDED}} edges, added to the {{EDGES_FROM_FILES}} edges read directly from the files. These edges come from the dataset's own definition, not invention.
-- **Cleaning.** The script removed {{SELF_LOOPS_DROPPED}} self-follows, {{DUPLICATES_DROPPED}} duplicate edges, and {{DANGLING_DROPPED}} edges whose endpoints were outside the selected users.
-- **Circles.** It parsed {{CIRCLES_RAW}} circles from the `.circles` files, kept only members inside the selected subset, and dropped {{CIRCLES_DROPPED}} circles left with fewer than three members. {{USERS_WITHOUT_CIRCLE}} users belong to no circle.
-- **Conversion for Neo4j.** Output is written as sorted CSV files with fixed headers: `users.csv`, `follows.csv`, `circles.csv`, `memberships.csv`. A log file, `preprocess_log.json`, records every count and file hash so that the loader can verify its input.
+*Integrity verification.* The script `scripts/download_dataset.py` downloads `twitter.tar.gz`, verifies its SHA-256 digest against the expected value, and extracts it while rejecting unsafe paths. The digest recorded for this build is {{ARCHIVE_SHA256}}.
 
-**Public versus synthetic data.** The table below shows where each piece of data comes from.
+*Filtering.* Ego networks are processed in ascending numeric order until both the minimum of 1,000 users and the minimum of 5,000 follow relationships are met. This selects {{EGOS_SELECTED}} of the {{EGOS_TOTAL}} ego networks, which exceeds both minimums while keeping the database small enough to load in seconds.
+
+*Transformation.* An `.edges` file lists the follow relationships among the accounts that an ego follows. The dataset documentation states that the ego follows every account in its file, so the script adds these ego-to-account relationships: {{EGO_EDGES_ADDED}} relationships, in addition to the {{EDGES_FROM_FILES}} read directly from the files. These relationships are derived from the documented meaning of the data rather than generated.
+
+*Cleaning.* The script removed {{SELF_LOOPS_DROPPED}} self-follows, {{DUPLICATES_DROPPED}} duplicate relationships, and {{DANGLING_DROPPED}} relationships whose endpoints lay outside the selected users.
+
+*Circles.* The script parsed {{CIRCLES_RAW}} circles from the `.circles` files, retained only members within the selected subset, and discarded the {{CIRCLES_DROPPED}} circles left with fewer than three members. In total, {{USERS_WITHOUT_CIRCLE}} users belong to no circle.
+
+*Conversion for Neo4j.* The output is written as sorted CSV files with fixed headers, namely `users.csv`, `follows.csv`, `circles.csv`, and `memberships.csv`, together with `preprocess_log.json`, which records every count and the SHA-256 digest of every file so that the loader can verify its input.
+
+*Synthetic attributes.* The dataset provides no names or other descriptive attributes, so the team generated them with the Faker library [6], version {{FAKER_VERSION}}, locale `en_US`, and fixed seed {{SEED}}. Table IX identifies the origin of every element of the database.
+
+Table: Origin of the data
 
 | Data | Origin | Detail |
 |---|---|---|
-| User identities (`source_id`) | **Public: SNAP** | Numeric Twitter user IDs from the selected ego networks |
-| `FOLLOWS` relationships | **Public: SNAP** | Follow edges from the `.edges` files |
-| Ego-to-user `FOLLOWS` relationships | **Derived from SNAP** | Reconstructed from the dataset's documented meaning (see above) |
-| `Circle` nodes and `IN_CIRCLE` | **Public: SNAP** | Twitter lists from the `.circles` files, filtered to the subset; the original label is kept as `source_label` |
-| Names, usernames, emails, bios, locations | **Synthetic (team-generated)** | Faker {{FAKER_VERSION}} with locale en_US and seed {{SEED}}; emails use the reserved domain example.com |
-| `joined_at` and `FOLLOWS.since` timestamps | **Synthetic (team-generated)** | Deterministic values within fixed bounds |
-| Circle display names | **Synthetic (team-generated)** | Owner's generated username plus the list number, for example `@kelly.p_0205's list 9` |
-| Passwords of loaded users | **Synthetic (team-generated)** | One shared demo password, stored only as a bcrypt hash |
+| User identities (`source_id`) | Public (SNAP) | Numeric Twitter identifiers from the selected ego networks |
+| `FOLLOWS` relationships | Public (SNAP) | Follow relationships from the `.edges` files |
+| Ego-to-account `FOLLOWS` relationships | Derived from SNAP | Reconstructed from the documented meaning of the files |
+| `Circle` nodes and `IN_CIRCLE` relationships | Public (SNAP) | Twitter lists from the `.circles` files, filtered to the subset; the original label is kept in `source_label` |
+| Names, usernames, emails, biographies, locations | Synthetic (team) | Generated with Faker; emails use the reserved domain `example.com` |
+| `joined_at` and `FOLLOWS.since` timestamps | Synthetic (team) | Deterministic values within fixed bounds |
+| Circle display names | Synthetic (team) | Owner's generated username and list number, for example `@kelly.p_0205's list 9` |
+| Passwords of loaded users | Synthetic (team) | One shared demonstration password, stored only as a bcrypt hash |
 
-No synthetic users or synthetic follow relationships were created. Every node and relationship comes from SNAP; only descriptive attributes were generated.
+Every node and relationship in the database originates from SNAP; only descriptive attributes were generated by the team.
 
-### C(d) Data Loading
+### D. Data Loading
 
-![Figure 2. Data pipeline: download and verify the SNAP archive, preprocess into CSV files, load into Neo4j in parameterized batches, and verify the counts.](diagrams/pipeline.png)
+Fig. 2 summarizes the pipeline. The loader, `scripts/load_data.py`, reads the CSV files and writes them to Neo4j through the official Neo4j Python driver [4]. Before writing, it verifies the digest, header, row count, and relationship endpoints of every file against `preprocess_log.json`. It then creates the constraints and indexes and sends the rows in parameterized `UNWIND` batches of 1,000. All loading queries use `MERGE`, so repeating a load cannot create duplicates, and every batch carries a load token so that an interrupted load can be removed without affecting other data. Finally, the loader compares the result of `VERIFY_COUNTS` with the preprocessing log and fails if they differ. To protect existing data, the loader refuses to write into a non-empty database unless it is reset explicitly.
 
-`scripts/load_data.py` (run with `make load`) loads the CSV files through the official Neo4j Python driver. It first re-checks the file hashes, headers, row counts, and relationship endpoints against `preprocess_log.json`. It then creates the constraints and indexes and sends parameterized `UNWIND` batches of 1,000 rows each. Loading uses `MERGE`, so a reload cannot create duplicates. Every batch carries a load token, so a failed load can be cleaned up without touching other data. Finally, `VERIFY_COUNTS` must match the log, or the load fails. The loader refuses to write into a non-empty database unless `make reset` is used.
+![Data pipeline: the SNAP archive is downloaded and verified, preprocessed into CSV files, loaded into Neo4j in parameterized batches, and verified by counting.](diagrams/pipeline.png)
 
-Constraints and indexes created before loading:
+The constraints and the text index on names are created before any data is loaded:
 
 {{QUERY:CREATE_USER_USERNAME_CONSTRAINT}}
 
@@ -155,7 +184,7 @@ Constraints and indexes created before loading:
 
 {{QUERY:CREATE_USER_NAME_TEXT_INDEX}}
 
-The primary loading queries. Each runs once per batch, with `$rows` holding up to 1,000 CSV rows:
+The four primary loading queries each run once per batch, with the parameter `$rows` holding up to 1,000 rows:
 
 {{QUERY:LOAD_USERS}}
 
@@ -165,223 +194,239 @@ The primary loading queries. Each runs once per batch, with `$rows` holding up t
 
 {{QUERY:LOAD_MEMBERSHIPS}}
 
-The verification query used by the loader and by this report:
+The final counts are verified with the following query, which also produced Table VII:
 
 {{QUERY:VERIFY_COUNTS}}
 
-<!-- PAGEBREAK -->
+## V. Use Case Evidence
 
-## D. Use Cases and Evidence
+### A. Evidence Methodology
 
-All screenshots were taken from the running application, connected to the Neo4j database described in Section C. Most show the web interface; three show the console interface. Every page in the web app carries its use-case number above the page title, and the console labels each screen the same way.
+All screenshots in this section were captured from the running application connected to the database described in Section IV; none were taken from the Neo4j Browser. Most screenshots show the web interface, and three show the console interface. Each page of the web interface displays its use-case number above the page title, and each console screen displays it in its frame title.
 
-To demonstrate registration, a new account, **Jordan Rivera** (`@jordan.rivera`), was created in UC-1 and used through UC-6 and in UC-8, UC-10 to UC-13. Jordan joined two circles in the registration form. Before the login and profile screenshots, Jordan followed three popular users (`@vincent.b_0437`, `@dillon.c_0691`, `@katie.h_0036`), and two dataset users (`@cheryl.w_0000`, `@brianna.b_1906`) followed Jordan, so the profile shows real activity. The account was deleted afterwards, so the counts in Section C(b) contain only dataset users. Dataset users appear in the remaining screenshots: `@mark.w_0208` (the busiest demo user), `@taylor.r_0093`, and `@cheryl.w_0000`.
+Registration was demonstrated with a new account, Jordan Rivera (`@jordan.rivera`), which was used in UC-1 to UC-6, UC-8, and UC-10 to UC-13. The account joined two circles during registration. Before the login and profile screenshots were taken, it followed three popular users (`@vincent.b_0437`, `@dillon.c_0691`, and `@katie.h_0036`) and was followed by two dataset users (`@cheryl.w_0000` and `@brianna.b_1906`), so that its profile reflects realistic activity. The account was deleted afterwards, and the counts in Section IV-B therefore contain only dataset users. The remaining screenshots show the dataset users `@mark.w_0208`, `@taylor.r_0093`, and `@cheryl.w_0000`.
 
-Use cases often run several small queries, such as checking that a user exists. The **primary** queries are shown here. In the console, pressing `C` turns on Show Cypher, which prints every query an action ran (Figures 11 and 21).
+A use case may execute several queries, such as checks that a user exists; the primary queries are listed for each use case. The console can display every query that an action executed, with its parameters and row count, when its Show Cypher mode is enabled, as shown in Figs. 11 and 21.
 
-### UC-1: User Registration
+### B. UC-1: User Registration
 
-A new user enters a name, username, email, password (typed twice), and an optional bio. The application validates the input, rejects a username or email that is already in use, hashes the password with bcrypt, and creates the `User` node.
+*Requirement.* A new user registers by providing a name, username, email address, and password, and optionally a biography. The user is stored in Neo4j, and registration with a username that is already in use is rejected.
 
-![Figure 3. UC-1 (web): after submitting the registration form, the new user Jordan Rivera is logged in and welcomed on the dashboard. The new account follows no one and has no followers yet, and is already a member of the 2 circles chosen in the form.](screenshots/uc01-registered.png)
+*Implementation.* The registration form collects the required fields, the password twice for confirmation, an optional biography, and up to three optional circles. The service validates every field, checks the username and email address for conflicts, hashes the password with bcrypt [5], and creates the `User` node together with its circle memberships in one write transaction.
 
-![Figure 4. UC-1 (web): registering again with the username jordan.rivera is rejected with "Username is already taken." No second user is created.](screenshots/uc01-duplicate.png)
+![UC-1, web interface: the dashboard displayed immediately after registration. The new account Jordan Rivera follows no one and has no followers, and it is already a member of the two circles selected in the registration form.](screenshots/uc01-registered.png)
+
+![UC-1, web interface: a second registration with the username jordan.rivera is rejected with the message "Username is already taken," and no user is created.](screenshots/uc01-duplicate.png)
+
+*Primary Cypher queries.*
 
 {{QUERY:CHECK_REGISTRATION_CONFLICTS}}
 
 {{QUERY:CREATE_USER_WITH_CIRCLES}}
 
-**Result.** The conflict check runs first. In Figure 4 it found the username already taken, so the application showed an error and created nothing. The uniqueness constraint on `username` blocks duplicates even if two registrations race. The bio is optional; up to three circles may also be joined at sign-up.
+*Result.* The conflict check executes before any write. In Fig. 4 it detected that the username was already taken, and the application reported the conflict without creating a node. The uniqueness constraint on `username` prevents duplicates even when two registrations are submitted concurrently.
 
-<!-- PAGEBREAK -->
+### C. UC-2: User Login
 
-### UC-2: User Login
+*Requirement.* A registered user logs in with a username and password; valid credentials grant access, and invalid credentials produce an appropriate error message.
 
-A registered user logs in with a username and password. The application fetches the stored hash and verifies the password with bcrypt.
+*Implementation.* The service retrieves the stored password hash for the username and verifies the supplied password with bcrypt.
 
-![Figure 5. UC-2 (web): a wrong password is rejected with "Invalid username or password."](screenshots/uc02-invalid.png)
+![UC-2, web interface: an incorrect password is rejected with the message "Invalid username or password."](screenshots/uc02-invalid.png)
 
-![Figure 6. UC-2 (web): with the correct password, Jordan is logged in and welcomed back. The dashboard shows 3 following, 2 followers, 2 circles, and a two-hop recommendation.](screenshots/uc02-login.png)
+![UC-2, web interface: with the correct password, the user is authenticated and the dashboard shows 3 users followed, 2 followers, 2 circles, and a two-hop recommendation.](screenshots/uc02-login.png)
+
+*Primary Cypher query.*
 
 {{QUERY:GET_AUTH_BY_USERNAME}}
 
-**Result.** Only the password hash and display name are read. Unknown usernames and wrong passwords get the same message and take the same time, so the error does not reveal which accounts exist.
+*Result.* Only the password hash and the display name are read. Unknown usernames and incorrect passwords produce the same message and the same verification time, so the response does not reveal which accounts exist.
 
-<!-- PAGEBREAK -->
+### D. UC-3: View Profile
 
-### UC-3: View Profile
+*Requirement.* A logged-in user views their own name, username, email address, and biography; the password is not displayed.
 
-A logged-in user views their own profile: name, username, email, bio if provided, follow counts, and circles. The password is never displayed.
+*Implementation.* The profile page displays the profile fields together with counts of following, followers, and circles, all computed from the graph.
 
-![Figure 7. UC-3 (web): Jordan's profile shows the name, @jordan.rivera, the email, the bio, 3 following, 2 followers, and the 2 circles. No password or password hash appears.](screenshots/uc03-profile.png)
+![UC-3, web interface: the profile of Jordan Rivera shows the name, the username @jordan.rivera, the email address, the biography, 3 users followed, 2 followers, and the 2 circles. Neither the password nor its hash is displayed.](screenshots/uc03-profile.png)
+
+*Primary Cypher query.*
 
 {{QUERY:GET_PROFILE}}
 
-**Result.** The query returns only display fields plus counts computed from the graph: outgoing `FOLLOWS` for following, incoming `FOLLOWS` for followers, and `IN_CIRCLE` for circles. `password_hash` is never selected, so it cannot reach the page.
+*Result.* The query returns only display fields and counts computed from outgoing `FOLLOWS`, incoming `FOLLOWS`, and `IN_CIRCLE` relationships. The property `password_hash` is never selected and therefore cannot reach the page.
 
-<!-- PAGEBREAK -->
+### E. UC-4: Edit Profile
 
-### UC-4: Edit Profile
+*Requirement.* A logged-in user updates their name, email address, and biography; the username remains unchanged, and the update is stored in Neo4j.
 
-A logged-in user can change their name, email, and bio. The username is shown read-only and cannot be changed.
+*Implementation.* The edit form presents the editable fields and shows the username as a read-only field. A new email address is checked against all other users before the update is written.
 
-![Figure 8. UC-4 (web): the edit form with the new name, email, and bio. The username field is read-only and marked "Cannot be changed".](screenshots/uc04-form.png)
+![UC-4, web interface: the edit form with a new name, email address, and biography. The username field is read-only and labeled "Cannot be changed."](screenshots/uc04-form.png)
 
-![Figure 9. UC-4 (web): after saving, the profile shows the new name "Jordan A. Rivera", the new email jordan.a.rivera@example.com, and the new bio. The username is unchanged.](screenshots/uc04-updated.png)
+![UC-4, web interface: after the update, the profile shows the new name "Jordan A. Rivera," the new email address jordan.a.rivera@example.com, and the new biography, while the username is unchanged.](screenshots/uc04-updated.png)
+
+*Primary Cypher queries.*
 
 {{QUERY:CHECK_EMAIL_IN_USE}}
 
 {{QUERY:UPDATE_PROFILE}}
 
-**Result.** The new email is first checked against other users. The update then writes only the fields that changed (`coalesce` keeps the others) and records `updated_at`. `username` is not part of the update, so it cannot change.
+*Result.* The update writes only the fields that were supplied, using `coalesce` to retain the others, and records the time of the change in `updated_at`. The query does not reference `username`, which therefore cannot change.
 
-<!-- PAGEBREAK -->
+### F. UC-5: Follow Another User
 
-### UC-5: Follow Another User
+*Requirement.* A logged-in user follows another user selected from the recommendations (UC-9), the list of all users (UC-10), search results (UC-11), or the list of popular users (UC-12). Attempts to follow oneself or a user who is already followed produce an error and create no relationship.
 
-A logged-in user follows someone chosen from recommendations (UC-9), the all-users list (UC-10), search results (UC-11), or the popular list (UC-12). Every one of those screens has a Follow button (Figures 15 to 18). Following yourself, or someone you already follow, shows an error and creates nothing.
+*Implementation.* Each of the four lists provides a follow action, as Figs. 15 to 18 show. The console provides the same action, which also allows the error cases to be demonstrated, since the web interface does not offer a follow button for the current user or for users who are already followed.
 
-![Figure 10. UC-5 (web): Jordan follows @mark.w_0208 from the search results. The confirmation appears and the button changes to "Following".](screenshots/uc05-follow.png)
+![UC-5, web interface: the user follows @mark.w_0208 from the search results; a confirmation is displayed and the button changes to "Following."](screenshots/uc05-follow.png)
 
-![Figure 11. UC-5 (console, Show Cypher on): trying to follow yourself gives "you cannot follow yourself", and following someone already followed gives "you already follow @alexander.m_0105". Neither creates a relationship.](screenshots/console-uc05-errors.png)
+![UC-5, console interface with Show Cypher enabled: following oneself produces "you cannot follow yourself," and following an already followed user produces "you already follow @alexander.m_0105." Neither attempt creates a relationship.](screenshots/console-uc05-errors.png)
+
+*Primary Cypher query.*
 
 {{QUERY:FOLLOW_USER}}
 
-**Result.** `MERGE` creates the directed `FOLLOWS` relationship only if it does not exist yet, and `WHERE me <> target` excludes self-follows. The application checks how many relationships were created: zero means the user already followed the target, and the error in Figure 11 is shown. Self-follows are rejected before any query runs.
+*Result.* `MERGE` creates the directed `FOLLOWS` relationship only if it does not already exist, and the condition `me <> target` excludes self-follows. The service inspects the number of relationships created: a value of zero indicates an existing follow and produces the error shown in Fig. 11. Self-follows are rejected before any query is executed.
 
-<!-- PAGEBREAK -->
+### G. UC-6: Unfollow a User
 
-### UC-6: Unfollow a User
+*Requirement.* A logged-in user unfollows a user whom they follow, and the relationship is removed from Neo4j.
 
-A logged-in user unfollows someone they follow; the relationship is removed from Neo4j.
+![UC-6, web interface: the user unfollows @taylor.r_0093; a confirmation is displayed and the button reverts to "Follow."](screenshots/uc06-unfollow.png)
 
-![Figure 12. UC-6 (web): Jordan unfollows @taylor.r_0093. The confirmation appears and the button returns to "Follow".](screenshots/uc06-unfollow.png)
+*Primary Cypher query.*
 
 {{QUERY:UNFOLLOW_USER}}
 
-**Result.** Only the one directed relationship from the user to the target is deleted. If none exists, the application reports that the user was not following them.
+*Result.* Only the single directed relationship from the user to the target is deleted. If no such relationship exists, the service reports that the user was not following the target.
 
-<!-- PAGEBREAK -->
+### H. UC-7: View Following and Followers
 
-### UC-7: View Following and Followers
+*Requirement.* A logged-in user views two separate lists: the users they follow and the users who follow them.
 
-A logged-in user sees two separate lists: the users they follow, and the users who follow them.
+![UC-7, web interface: @mark.w_0208 follows 102 users (left) and has 175 followers (right). The demonstration account, which followed this user in Fig. 10, appears in the list of followers; the label "Mutual" marks users who follow each other.](screenshots/uc07-connections.png)
 
-![Figure 13. UC-7 (web): @mark.w_0208 follows 102 users (left) and has 175 followers (right). The new follower Jordan A. Rivera from Figure 10 appears in the Followers list. "Mutual" marks users who follow each other.](screenshots/uc07-connections.png)
+*Primary Cypher queries.*
 
 {{QUERY:GET_FOLLOWING}}
 
 {{QUERY:GET_FOLLOWERS}}
 
-**Result.** The two queries use the same relationship type in opposite directions, so the lists stay separate. The counts are 102 following and 175 followers: 174 dataset users plus Jordan, who followed in UC-5. Both lists are paginated.
+*Result.* The two queries traverse the same relationship type in opposite directions, which keeps the lists separate. The follower count of 175 consists of 174 dataset users and the demonstration account. Both lists are paginated.
 
-<!-- PAGEBREAK -->
+### I. UC-8: Mutual Connections
 
-### UC-8: Mutual Connections
+*Requirement.* Given two users, the system displays the users followed by both of them, using graph pattern matching rather than comparison in application code.
 
-Given two usernames, the application lists the users followed by both. The first username defaults to the logged-in user, but any two users can be compared.
+*Implementation.* The page accepts two usernames; the first defaults to the logged-in user, so that the user may compare themselves with another user or compare any two users.
 
-![Figure 14. UC-8 (web): @mark.w_0208 and @taylor.r_0093 both follow 66 users. The badge shows that the two of them also follow each other.](screenshots/uc08-mutual.png)
+![UC-8, web interface: @mark.w_0208 and @taylor.r_0093 both follow 66 users. The label in the upper right indicates that the two users also follow each other.](screenshots/uc08-mutual.png)
+
+*Primary Cypher queries.*
 
 {{QUERY:GET_MUTUAL_FOLLOWING}}
 
 {{QUERY:COUNT_MUTUAL_FOLLOWING}}
 
-**Result.** One graph pattern finds every user `m` that both people follow. Neo4j does the matching; no follow lists are fetched and compared in Python. The count query gives the true total (66), and the list is paginated 15 at a time.
+*Result.* A single pattern, `(a)-[:FOLLOWS]->(m)<-[:FOLLOWS]-(b)`, finds every user `m` followed by both users, so the matching is performed entirely by Neo4j. The count query returns the total of 66, and the list is displayed in pages of 15.
 
-<!-- PAGEBREAK -->
+### J. UC-9: Friend Recommendations
 
-### UC-9: Friend Recommendations
+*Requirement.* Recommendations are based on follow paths of exactly two hops: if the logged-in user follows A and A follows B, then B is recommended. The results exclude the logged-in user and users already followed, list each user once, and exclude users reachable only through longer paths.
 
-Recommendations are users reached by an exactly two-hop follow path: the logged-in user follows A, and A follows B, so B is recommended.
+![UC-9, web interface: recommendations for @mark.w_0208. Each card lists users followed by Mark who follow the recommended user; "35 paths" indicates that 35 distinct two-hop paths lead to Brittany Atkinson.](screenshots/uc09-recommendations.png)
 
-![Figure 15. UC-9 (web): recommendations for @mark.w_0208. Each card lists people Mark follows who follow the recommended user; "35 paths" means 35 different two-hop paths lead to Brittany Atkinson.](screenshots/uc09-recommendations.png)
+*Primary Cypher query.*
 
 {{QUERY:RECOMMEND_BY_NETWORK}}
 
-**Result.** The pattern `(me)-[:FOLLOWS]->(mid)-[:FOLLOWS]->(rec)` reaches exactly two hops; longer paths are never considered. `rec <> me` excludes the user, and `NOT (me)-[:FOLLOWS]->(rec)` excludes people already followed. Aggregating on `rec` lists each person once, even when several paths reach them; `count(DISTINCT mid)` counts those paths and ranks the results. Mark has 253 distinct two-hop candidates; the ten with the most paths are shown.
+*Result.* The pattern `(me)-[:FOLLOWS]->(mid)-[:FOLLOWS]->(rec)` matches paths of exactly two hops, so longer paths are never considered. The condition `rec <> me` excludes the user, and `NOT (me)-[:FOLLOWS]->(rec)` excludes users who are already followed. Aggregation on `rec` lists each candidate once regardless of the number of paths that reach it, and `count(DISTINCT mid)` ranks the candidates by that number. The user @mark.w_0208 has 253 distinct two-hop candidates, of which the ten with the most paths are displayed.
 
-<!-- PAGEBREAK -->
+### K. UC-10: View All Users
 
-### UC-10: View All Users
+*Requirement.* A logged-in user views the list of all users, including themselves and users they already follow, with at least the name and username of each.
 
-A logged-in user can list every user in the system, including themselves and people they already follow, with name and username.
+![UC-10, web interface: the user directory, sorted by username, which contained 3,188 users during the demonstration, including the demonstration account. The demonstration account is marked "You," and @jordan.w_0344, whom it follows, is marked "Following." Rows 1501 to 1518 of the page are omitted from the image.](screenshots/uc10-all-users.png)
 
-![Figure 16. UC-10 (web): the user directory (3,188 users during the demo, including Jordan), sorted by username. Jordan's own row is marked "You", and @jordan.w_0344, whom Jordan follows, shows "Following". Rows 1501 to 1518 of this page were cut from the image to save space.](screenshots/uc10-all-users.png)
+*Primary Cypher query.*
 
 {{QUERY:GET_ALL_USERS}}
 
-**Result.** The query returns every user with name, username, follower count, an `is_me` flag, and an `i_follow` flag, 25 per page. Each row has a Follow or Following button, so users can be followed from this list (UC-5) and usernames looked up for UC-13.
+*Result.* The query returns every user with name, username, follower count, and flags that indicate the current user and the users the current user follows, in pages of 25. Each row offers a follow or unfollow action, so the list also serves UC-5, and it provides the usernames needed for UC-13.
 
-<!-- PAGEBREAK -->
+### L. UC-11: Search Users
 
-### UC-11: Search Users
+*Requirement.* A logged-in user searches for other users by name or username, with full or partial matching.
 
-A logged-in user searches other users by full or partial name or username.
+![UC-11, web interface: a search for "mar" matches names, such as Mark Weber and Margaret Mitchell, and usernames, such as @mary.g_2112. Each result shows the follower count and a follow action.](screenshots/uc11-search.png)
 
-![Figure 17. UC-11 (web): searching "mar" matches names (Mark Weber, Margaret Mitchell) and usernames (@mary.g_2112). Results show follower counts and Follow/Following buttons.](screenshots/uc11-search.png)
+*Primary Cypher query.*
 
 {{QUERY:SEARCH_USERS}}
 
-**Result.** The search text is lowercased and matched with `CONTAINS` against `name_lc` and `username`, so partial and full matches both work and case is ignored. Prefix matches rank first, then follower count. The logged-in user is left out of their own results. The query `mar` matches 149 users; the top 20 are shown.
+*Result.* The search term is converted to lowercase and matched with `CONTAINS` against `name_lc` and `username`, so both full and partial matches succeed without regard to case. Prefix matches are ranked first, followed by follower count, and the current user is excluded. The term "mar" matches 149 users, of which the first 20 are displayed.
 
-<!-- PAGEBREAK -->
+### M. UC-12: Explore Popular Users
 
-### UC-12: Explore Popular Users
+*Requirement.* The application displays the most-followed users, ranked by follower count with the most-followed first.
 
-The application lists the most-followed users, with the highest follower count first.
+![UC-12, web interface: the ten most-followed users ranked by follower count. @mark.w_0208 leads with 175 followers (174 dataset users and the demonstration account), followed by @taylor.r_0093 with 170.](screenshots/uc12-popular.png)
 
-![Figure 18. UC-12 (web): the ten most-followed users, ranked by follower count. @mark.w_0208 leads with 175 followers (174 in the dataset plus Jordan), followed by @taylor.r_0093 with 170.](screenshots/uc12-popular.png)
+*Primary Cypher query.*
 
 {{QUERY:GET_POPULAR_USERS}}
 
-**Result.** Popularity is the number of incoming `FOLLOWS` relationships, computed by a `COUNT` subquery and sorted in descending order. Ties are broken by username, so the order is stable.
+*Result.* Popularity is the number of incoming `FOLLOWS` relationships, computed with a `COUNT` subquery and sorted in descending order; ties are broken by username so that the order is stable.
 
-<!-- PAGEBREAK -->
+### N. UC-13: Find Degrees of Separation
 
-### UC-13: Find Degrees of Separation
+*Requirement.* A logged-in user enters two usernames, and the system finds the shortest directed follow path from the first user to the second, up to a maximum of four hops, or reports that no connection exists within that limit.
 
-The user enters two usernames (UC-10 lists them). The application finds the shortest directed follow path from the first user to the second, up to four hops, or reports that none exists within that limit.
+![UC-13, web interface: the shortest path from @cheryl.w_0000 to @philip.p_2512 is cheryl.w_0000 → brianna.b_1906 → derrick.r_2924 → philip.p_2512, so the degree of separation is 3.](screenshots/uc13-path.png)
 
-![Figure 19. UC-13 (web): the shortest path from @cheryl.w_0000 to @philip.p_2512 is cheryl.w_0000 → brianna.b_1906 → derrick.r_2924 → philip.p_2512, so the degrees of separation are 3.](screenshots/uc13-path.png)
+![UC-13, web interface: no directed path from @mark.w_0208 to @cheryl.w_0000 exists within four hops, and the application reports that no connection was found within that limit.](screenshots/uc13-no-path.png)
 
-![Figure 20. UC-13 (web): there is no directed path from @mark.w_0208 to @cheryl.w_0000 within 4 hops, so the application reports that no connection was found within the limit.](screenshots/uc13-no-path.png)
+![UC-13, console interface with Show Cypher enabled: the same three-hop path computed from the console, followed by the shortestPath query that produced it.](screenshots/console-uc13.png)
 
-![Figure 21. UC-13 (console, Show Cypher on): the same 3-hop path found from the console, with the shortestPath query it ran.](screenshots/console-uc13.png)
+*Primary Cypher query.*
 
 {{QUERY:FIND_SHORTEST_FOLLOW_PATH}}
 
-**Result.** `shortestPath` with the directed pattern `-[:FOLLOWS*1..4]->` finds a shortest path of one to four hops, following each relationship in its direction only. The degrees of separation are the path length: three relationships in Figure 19. Because follows are one-way, a path from A to B says nothing about a path from B to A. Figure 20 shows a pair with no path within four hops.
+*Result.* The function `shortestPath` with the directed pattern `-[:FOLLOWS*1..4]->` returns a shortest path of one to four hops that follows each relationship only in its own direction. The degree of separation equals the number of relationships in the path, which is three in Fig. 19. Because follows are directional, a path from one user to another does not imply a path in the reverse direction, and Fig. 20 shows a pair of users with no path within four hops.
 
-<!-- PAGEBREAK -->
+## VI. System Architecture
 
-## Architecture
+The application is organized in layers, which separate the interfaces from the business logic and the business logic from the database, as Fig. 22 and Table X show.
 
-![Figure 22. Architecture. The console and the web app call the same service layer; services use named Cypher from queries.py; db.py is the only module that talks to Neo4j.](diagrams/architecture.png)
+![Architecture of Cypher Circle. The console and web interfaces call a shared service layer; the services use the named queries in queries.py, and db.py is the only module that communicates with Neo4j.](diagrams/architecture.png)
 
-The code is organized in layers so that database logic and interface logic stay separate:
+Table: Organization of the source code
 
 | Layer | Files | Responsibility |
 |---|---|---|
-| Interfaces | `cli.py`, `web.py`, `web_templates/` | Read input, call services, display results; no Cypher |
-| Services | `auth_service.py`, `profile_service.py`, `graph_service.py`, `search_service.py`, `startup_service.py`, `viz_service.py` | Validate input, apply the use-case rules, return plain Python dataclasses |
-| Queries | `queries.py` | Every Cypher statement, as a named, parameterized constant |
-| Database boundary | `db.py`, `config.py`, `errors.py` | Neo4j driver sessions, read and write transactions, translation of driver errors, Show Cypher query log |
-| Data pipeline | `scripts/download_dataset.py`, `scripts/preprocess.py`, `scripts/load_data.py` | Build and load the dataset (Section C) |
+| Interfaces | `cli.py`, `web.py`, `web_templates/` | Collect input, call services, and present results; contain no Cypher |
+| Services | `auth_service.py`, `profile_service.py`, `graph_service.py`, `search_service.py`, `startup_service.py`, `viz_service.py` | Validate input, apply the rules of each use case, and return Python dataclasses |
+| Queries | `queries.py` | Every Cypher statement, as a named, parameterized constant [3] |
+| Database access | `db.py`, `config.py`, `errors.py` | Driver sessions, read and write transactions, translation of driver errors, and the query log used by Show Cypher |
+| Data pipeline | `scripts/download_dataset.py`, `scripts/preprocess.py`, `scripts/load_data.py` | Construction and loading of the dataset (Section IV) |
 
-Because both interfaces share the services, a use case behaves the same in the console and on the web. Invalid input, such as an empty name, a bad email, a missing user, or a duplicate follow, is reported to the user as a short message instead of a crash. The same holds when the database is unreachable.
+Because both interfaces use the same services, every use case behaves identically in the console and in the web application [7]. Invalid input, such as an empty name, a malformed email address, an unknown user, or a duplicate follow, is reported as a concise message rather than an error trace, and so is an unavailable database.
 
-## Security and Correctness
+## VII. Security and Correctness
 
-- Passwords are hashed with bcrypt and never stored in plain text, displayed, written to the session, or logged. Show Cypher masks any parameter whose name contains "password".
-- All Cypher uses `$parameters`; user input is never concatenated into a query string.
-- Actions always act as the logged-in user, taken from the authenticated session; a request cannot act on behalf of someone else.
-- The web app protects every form submission with a CSRF token, only redirects within the site, and escapes all user-entered text.
-- Uniqueness constraints in Neo4j back up the application's checks for duplicate usernames and emails.
+Passwords are hashed with bcrypt [5] and are never stored in plain text, displayed, placed in the session, or written to logs; the Show Cypher view masks every parameter whose name contains "password." All Cypher statements receive user input through parameters, and no query is constructed by concatenating strings. Every action is performed on behalf of the authenticated user taken from the session, so a request cannot act for another user. The web application protects every form with a CSRF token, redirects only within the site, and escapes all user-supplied text. The uniqueness constraints in Neo4j enforce, at the database level, the application's checks for duplicate usernames and email addresses.
 
-## Reproducibility and Setup
+## VIII. Testing and Verification
 
-The project runs on any machine with Python 3.13, Docker Desktop (running), and `make`. `make data` needs internet access once, to download the 22 MB SNAP archive. Run the commands below from the `source_code/` folder; they build the same database described in this report. The README's Quick start section lists fixes for common setup problems, such as a busy port or Docker not running.
+The report generator executes the unit test suite before building this document, with the following result: {{UNIT_RESULT}}.
+
+A further seven integration tests run against a live Neo4j database loaded with the dataset. They exercise every use case end to end, including the restriction of recommendations to exactly two hops, the exclusion of three-hop candidates, the four-hop limit of the degrees of separation, and the errors for duplicate follows and self-follows. Continuous integration on GitHub runs the unit tests on every change and, in a separate workflow, starts Neo4j in Docker, downloads and loads the dataset, and runs the integration tests.
+
+## IX. Reproducibility and Setup
+
+The project requires Python 3.13, Docker Desktop, and `make`; the command `make data` requires internet access once, to download the 22 MB SNAP archive. The following commands, executed in the `source_code/` directory, reproduce the database described in this report:
 
 ```sh
 python3.13 -m venv .venv
@@ -390,38 +435,49 @@ pip install -r requirements.txt
 make up      # start Neo4j 5.26 in Docker (creates .env from .env.example)
 make data    # download the SNAP archive and preprocess it
 make load    # load the graph into Neo4j and verify the counts
-make web     # web app at http://127.0.0.1:5000
-make run     # console app
+make web     # web interface at http://127.0.0.1:5000
+make run     # console interface
 ```
+
+Table XI lists the information needed to use the system. The README of the repository describes the resolution of common setup problems, such as an occupied port or a Docker daemon that is not running.
+
+Table: Access information
 
 | Item | Value |
 |---|---|
-| Neo4j user / password | `neo4j` / `cyphercircle-dev` (demo only; Neo4j listens on localhost only) |
+| Neo4j user and password | `neo4j` / `cyphercircle-dev` (demonstration only; Neo4j accepts local connections only) |
 | Neo4j Browser | http://localhost:7474 |
-| Demo login (any loaded user) | username `mark.w_0208`, password `cypher123` |
-| More demo usernames | `taylor.r_0093`, `cheryl.w_0000`; `make demo-info` prints them |
-| Search term with results | `zoe` (also try `mar`) |
+| Demonstration login | username `mark.w_0208`, password `cypher123` (shared by all loaded users) |
+| Further demonstration users | `taylor.r_0093`, `cheryl.w_0000`; `make demo-info` lists them |
 
-The submission package is created with `make zip`, which writes `project.zip` containing `report.pdf` and the `source_code/` directory. The package leaves out the downloaded data, the virtual environment, caches, logs, and credentials.
+The submission archive is created with `make zip`, which writes `project.zip` containing `report.pdf` and the `source_code/` directory, and excludes downloaded data, virtual environments, caches, logs, and credentials.
 
-## Testing and Acceptance
+## X. Limitations and Future Work
 
-The report builder runs the unit test suite before building this PDF:
+The database contains 23 of the 973 ego networks rather than the complete Twitter graph, so the absence of a follow relationship does not imply its absence in reality. Profile attributes are synthetic and describe no real person. Recommendations follow the two-hop rule required by UC-9; a production system would combine path counts with further signals such as shared circles or recent activity. The demonstration password is shared by all loaded users and is suitable only for local evaluation. Future work includes a hosted deployment, account recovery, privacy settings, and incremental maintenance of recommendations for larger graphs.
 
-{{UNIT_RESULT}}
+## XI. Conclusion
 
-A further 7 integration tests (`make test-integration`) run against a live Neo4j database. They cover every use case end to end, including the exactly-two-hop rule, the three-hop exclusion, the four-hop limit for degrees of separation, and the duplicate-follow and self-follow errors. GitHub Actions runs the unit tests and a full Docker-based integration run (start Neo4j, download, load, test) on every push.
+Cypher Circle demonstrates that the central operations of a social network map directly onto a property graph. Following, unfollowing, the separation of followers from following, mutual connections, two-hop recommendations, and degrees of separation are each expressed as a single Cypher pattern over two node labels and two relationship types, with no relationship comparison in application code. The SNAP ego-Twitter dataset supplied a real directed network of 3,273 nodes and 62,290 relationships, and deterministic enrichment made it usable while keeping public and generated data clearly distinguished. Both interfaces implement all thirteen use cases over one service layer, and automated tests and continuous integration verify the behavior against a live database.
 
-## Limitations and Future Work
+## References
 
-- The graph is a subset of 23 ego networks, not the whole Twitter graph, so a missing follow may exist in reality.
-- Profile details are synthetic and describe no real people.
-- Recommendations use only the two-hop rule required by UC-9. A larger system could add mutual-interest or activity signals.
-- The demo password is shared by all loaded users and is suitable only for local demonstration.
-- Future work: a hosted deployment, account recovery, privacy settings, and incremental recommendation updates.
+[1] J. McAuley and J. Leskovec, "Learning to discover social circles in ego networks," in *Advances in Neural Information Processing Systems 25 (NIPS)*, 2012, pp. 539–547.
 
-## Appendix: Network Visualization (Optional Extra)
+[2] J. Leskovec and A. Krevl, "SNAP Datasets: Stanford large network dataset collection," Jun. 2014. [Online]. Available: https://snap.stanford.edu/data
 
-Beyond the 13 required use cases, both interfaces can draw the logged-in user's follow network as an interactive, self-contained HTML page.
+[3] Neo4j, Inc., "Neo4j Cypher Manual, version 5." [Online]. Available: https://neo4j.com/docs/cypher-manual/5/
 
-![Figure 23. Optional extra: the follow network of @mark.w_0208. Colors mark people Mark follows, people who follow Mark, and mutual follows.](screenshots/extra-visualization.png)
+[4] Neo4j, Inc., "Neo4j Python Driver Manual, version 5." [Online]. Available: https://neo4j.com/docs/python-manual/5/
+
+[5] N. Provos and D. Mazières, "A future-adaptable password scheme," in *Proc. USENIX Annual Technical Conference, FREENIX Track*, 1999, pp. 81–91.
+
+[6] D. Faraglia et al., "Faker: A Python package that generates fake data." [Online]. Available: https://faker.readthedocs.io/
+
+[7] Pallets Projects, "Flask documentation." [Online]. Available: https://flask.palletsprojects.com/
+
+## Appendix: Network Visualization
+
+In addition to the thirteen required use cases, both interfaces can render the follow network of the logged-in user as an interactive, self-contained HTML page, shown in Fig. 23.
+
+![Follow network of @mark.w_0208. Node colors distinguish users followed by Mark, users who follow Mark, and mutual follows.](screenshots/extra-visualization.png)
